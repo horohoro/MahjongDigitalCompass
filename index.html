@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#07120f" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Riichi Compass" />
+  <title>Riichi Digital Compass</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="viewport-shell" id="viewport-shell">
+    <section class="compass-stage" id="compass-stage" aria-label="Riichi Mahjong Digital Compass">
+      <!-- Subtle felt radial table bed -->
+      <div class="table-felt-bed" aria-hidden="true"></div>
+
+      <!-- 4 Corner Utility Controls (outside player trapezoids) -->
+      <button type="button" class="corner-btn corner-tl" id="btn-menu" aria-label="Game Menu and Settings">
+        <span class="corner-icon" aria-hidden="true">⚙</span>
+        <span class="corner-label">MENU</span>
+      </button>
+
+      <button type="button" class="corner-btn corner-tr" id="btn-log" aria-label="Hand History and Settlement">
+        <span class="corner-icon" aria-hidden="true">☰</span>
+        <span class="corner-label">LOG</span>
+      </button>
+
+      <button type="button" class="corner-btn corner-bl" id="btn-undo" aria-label="Undo last action" disabled>
+        <span class="corner-icon" aria-hidden="true">↩</span>
+        <span class="corner-label">UNDO</span>
+        <span class="corner-badge" id="undo-count" hidden>0</span>
+      </button>
+
+      <div class="corner-cluster corner-br" aria-label="Device Controls">
+        <button type="button" class="mini-corner-btn" id="btn-sound" title="Toggle sound effects" aria-label="Toggle sound effects">
+          <span id="icon-sound" aria-hidden="true">🔊</span>
+        </button>
+        <button type="button" class="mini-corner-btn" id="btn-wakelock" title="Keep screen awake" aria-label="Toggle screen wake lock">
+          <span id="icon-wakelock" aria-hidden="true">☀</span>
+        </button>
+        <button type="button" class="mini-corner-btn" id="btn-fullscreen" title="Toggle fullscreen" aria-label="Toggle fullscreen">
+          <span aria-hidden="true">⛶</span>
+        </button>
+      </div>
+
+      <!-- 4 Player Edge Trays (counter-clockwise: 0=Bottom, 1=Right, 2=Top, 3=Left) -->
+      <article class="seat-panel seat-bottom" data-seat="0" id="seat-0"></article>
+      <article class="seat-panel seat-right" data-seat="1" id="seat-1"></article>
+      <article class="seat-panel seat-top" data-seat="2" id="seat-2"></article>
+      <article class="seat-panel seat-left" data-seat="3" id="seat-3"></article>
+
+      <!-- Wall-break directional compass laser / arrow ring around center hub -->
+      <div class="wall-pointer-ring" id="wall-pointer-ring" aria-hidden="true">
+        <div class="wall-pointer-arrow" id="wall-pointer-arrow">
+          <div class="wall-pointer-tip"></div>
+        </div>
+      </div>
+
+      <!-- Center Octagonal AMOS Console -->
+      <section class="center-hub" id="center-hub" aria-label="Round status and dice console">
+        <div class="center-hub-inner">
+          <!-- Top: Prevalent Wind + Round -->
+          <div class="round-display" id="round-display" role="button" tabindex="0" title="Tap to edit round or start new game">
+            <div class="round-jp" id="round-jp">東1局</div>
+            <div class="round-en" id="round-en">EAST 1</div>
+          </div>
+
+          <!-- Middle: Honba & Kyoutaku counters -->
+          <div class="counters-row">
+            <div class="counter-pill honba-pill">
+              <div class="counter-meta">
+                <span class="stick-icon stick-honba" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                <span class="counter-title">HONBA <small>本場</small></span>
+              </div>
+              <div class="honba-controls">
+                <button type="button" class="step-btn" id="btn-honba-minus" aria-label="Decrease honba">−</button>
+                <span class="counter-value" id="honba-value">0</span>
+                <button type="button" class="step-btn" id="btn-honba-plus" aria-label="Increase honba">+</button>
+              </div>
+            </div>
+
+            <div class="counter-pill kyoutaku-pill" id="kyoutaku-pill">
+              <div class="counter-meta">
+                <span class="stick-icon stick-riichi" aria-hidden="true"></span>
+                <span class="counter-title">POT <small>供託</small></span>
+              </div>
+              <div class="kyoutaku-readout">
+                <span class="counter-value" id="kyoutaku-value">0</span>
+                <span class="kyoutaku-pts" id="kyoutaku-pts">0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dice Well & Wall-Break Summary -->
+          <button type="button" class="dice-well" id="btn-roll-dice" aria-label="Roll dice for wall breaking">
+            <div class="dice-pair" id="dice-pair">
+              <div class="die-slot" id="die-1"></div>
+              <div class="die-slot" id="die-2"></div>
+            </div>
+            <div class="dice-caption" id="dice-caption">
+              <span class="dice-primary">ROLL DICE</span>
+              <span class="dice-sub">Tap to break wall</span>
+            </div>
+          </button>
+
+          <!-- Bottom Actions: Draw, Diff, Settle -->
+          <div class="hub-actions">
+            <button type="button" class="hub-btn hub-btn-draw" id="btn-draw">
+              <span>DRAW</span><small>流局</small>
+            </button>
+            <button type="button" class="hub-btn hub-btn-diff" id="btn-diff" aria-pressed="false">
+              <span>± DIFF</span><small>点差</small>
+            </button>
+            <button type="button" class="hub-btn hub-btn-settle" id="btn-settle-quick">
+              <span>END</span><small>精算</small>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Floating Toast inside stage -->
+      <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    </section>
+  </main>
+
+  <!-- Unified Modal Backdrop -->
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal-shell" id="modal-shell" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <header class="modal-header">
+        <div class="modal-title-group">
+          <h2 class="modal-title" id="modal-title">Modal</h2>
+          <p class="modal-subtitle" id="modal-subtitle"></p>
+        </div>
+        <div class="modal-header-actions">
+          <button type="button" class="icon-btn" id="btn-modal-rotate" title="Rotate dialog 90° for another player" aria-label="Rotate dialog 90 degrees">↻</button>
+          <button type="button" class="icon-btn" id="btn-modal-close" aria-label="Close dialog">✕</button>
+        </div>
+      </header>
+      <div class="modal-body" id="modal-body"></div>
+      <footer class="modal-footer" id="modal-footer"></footer>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

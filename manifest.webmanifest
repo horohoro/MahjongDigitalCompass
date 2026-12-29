@@ -1,0 +1,32 @@
+{
+  "name": "Riichi Digital Compass",
+  "short_name": "Riichi Compass",
+  "description": "Tabletop Riichi Mahjong digital compass, score tracker, dice wall-breaker, and han/fu calculator designed for square foldable displays.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#060a0c",
+  "theme_color": "#0a1513",
+  "categories": ["games", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
