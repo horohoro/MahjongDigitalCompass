@@ -27,6 +27,7 @@ export function createInitialState({
 
   return {
     version: 1,
+    gameId: `g_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     rules: mergedRules,
     initialEastSeat,
     roundIndex: 0, // 0..3 East, 4..7 South, 8..11 West, 12..15 North
@@ -59,6 +60,7 @@ export function getMaxRounds(rules) {
 function cloneCore(state) {
   return {
     version: state.version,
+    gameId: state.gameId || `g_${Date.now()}`,
     rules: { ...state.rules, uma: [...state.rules.uma] },
     initialEastSeat: state.initialEastSeat,
     roundIndex: state.roundIndex,
@@ -226,9 +228,12 @@ export function evaluateGameStatus(state) {
 }
 
 /**
- * Apply a Tsumo win.
+ * Apply a Tsumo win (with optional Pao liability on Yakuman).
  */
-export function applyTsumo(state, { winnerSeat, han, fu, yakumanMultiplier = 0 }) {
+export function applyTsumo(
+  state,
+  { winnerSeat, han, fu, yakumanMultiplier = 0, paoSeat = null, paoAllYakuman = true }
+) {
   const dealerSeat = getDealerSeat(state);
   const transfer = calculateTsumoTransfer({
     winnerSeat,
@@ -236,6 +241,8 @@ export function applyTsumo(state, { winnerSeat, han, fu, yakumanMultiplier = 0 }
     han,
     fu,
     yakumanMultiplier,
+    paoSeat,
+    paoAllYakuman,
     honba: state.honba,
     kyoutaku: state.kyoutaku,
     rules: state.rules,
@@ -249,13 +256,17 @@ export function applyTsumo(state, { winnerSeat, han, fu, yakumanMultiplier = 0 }
     }
     const winner = draft.players[winnerSeat];
     const wind = WINDS[getSeatWindIndex(winnerSeat, dealerSeat)].kanji;
+    const paoTag =
+      transfer.paoSeat !== null
+        ? ` • Pao: ${draft.players[transfer.paoSeat].name}`
+        : '';
     draft.lastDeltas = [...transfer.deltas];
     draft.history.unshift({
       id: Date.now() + Math.random(),
       timestamp: Date.now(),
       type: 'tsumo',
       roundTag,
-      summary: `${winner.name} (${wind}) Tsumo — ${transfer.hand.tier} (${transfer.hand.display})`,
+      summary: `${winner.name} (${wind}) Tsumo — ${transfer.hand.tier} (${transfer.hand.display})${paoTag}`,
       detail: `Winner +${transfer.deltas[winnerSeat].toLocaleString()}${transfer.riichiBonus ? ` (incl. ${transfer.riichiBonus.toLocaleString()} riichi)` : ''}`,
       deltas: [...transfer.deltas],
     });
@@ -266,7 +277,7 @@ export function applyTsumo(state, { winnerSeat, han, fu, yakumanMultiplier = 0 }
 }
 
 /**
- * Apply a Single / Double / Triple Ron.
+ * Apply a Single / Double / Triple Ron (with optional per-winner Pao split on Yakuman).
  */
 export function applyRon(state, { loserSeat, winners }) {
   const dealerSeat = getDealerSeat(state);
@@ -295,8 +306,15 @@ export function applyRon(state, { loserSeat, winners }) {
 
     const winnerSummaries = transfer.breakdown.map((b) => {
       const p = draft.players[b.seat];
-      return `${p.name} ${b.hand.tier} (${b.hand.display})`;
+      const paoNote =
+        b.paoSeat !== null ? ` [Pao: ${draft.players[b.paoSeat].name}]` : '';
+      return `${p.name} ${b.hand.tier} (${b.hand.display})${paoNote}`;
     });
+
+    const paoDetail =
+      transfer.totalPaoSplitPay > 0
+        ? ` • Pao split -${transfer.totalPaoSplitPay.toLocaleString()}`
+        : '';
 
     draft.lastDeltas = [...transfer.deltas];
     draft.history.unshift({
@@ -305,7 +323,7 @@ export function applyRon(state, { loserSeat, winners }) {
       type: 'ron',
       roundTag,
       summary: `${ronLabel} off ${loser.name}: ${winnerSummaries.join(' & ')}`,
-      detail: `${loser.name} -${transfer.totalLoserPay.toLocaleString()}${transfer.riichiBonus ? ` • Pot +${transfer.riichiBonus.toLocaleString()}` : ''}`,
+      detail: `${loser.name} -${transfer.totalLoserPay.toLocaleString()}${paoDetail}${transfer.riichiBonus ? ` • Pot +${transfer.riichiBonus.toLocaleString()}` : ''}`,
       deltas: [...transfer.deltas],
     });
     advanceRoundAfterHand(draft, { dealerRenchan: transfer.dealerRenchan, isDraw: false });

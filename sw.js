@@ -1,5 +1,5 @@
 // Network-first with offline cache fallback Service Worker for Riichi Digital Compass PWA
-const CACHE_NAME = 'riichi-compass-v2';
+const CACHE_NAME = 'riichi-compass-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const ASSETS = [
   './manifest.webmanifest',
   './js/scoring.js',
   './js/state.js',
+  './js/archive.js',
   './js/audio.js',
   './js/app.js',
   './icons/icon.svg',

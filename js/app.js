@@ -31,6 +31,17 @@ import {
   undoLastAction,
   updateRules,
 } from './state.js';
+import {
+  buildExportBundle,
+  buildGameArchiveRecord,
+  computePlayerStats,
+  deleteArchiveRecord,
+  loadArchive,
+  mergeArchiveImport,
+  requestPersistentStorage,
+  saveArchive,
+  upsertArchiveRecord,
+} from './archive.js';
 import { device } from './audio.js';
 
 // ============================================================================
@@ -38,6 +49,8 @@ import { device } from './audio.js';
 // ============================================================================
 
 let state = loadStateFromStorage() || createInitialState();
+let archive = loadArchive();
+let storagePersisted = false;
 let diffRefSeat = null; // null = normal scores, 0..3 = AMOS diff view relative to seat
 let diffAutoExitTimer = null;
 let diceRolling = false;
@@ -499,9 +512,9 @@ function openWinModal(initialType, callerSeat) {
   const form = {
     winType: initialType, // 'ron' | 'tsumo'
     loserSeat: initialType === 'ron' ? (callerSeat + 3) % 4 : null,
-    // Map seat -> { han, fu, yakumanMultiplier }
+    // Map seat -> { han, fu, yakumanMultiplier, paoSeat, paoAllYakuman }
     winners: {
-      [callerSeat]: { han: 2, fu: 30, yakumanMultiplier: 0 },
+      [callerSeat]: { han: 2, fu: 30, yakumanMultiplier: 0, paoSeat: null, paoAllYakuman: true },
     },
     activeWinnerSeat: callerSeat,
   };
@@ -644,6 +657,9 @@ function openWinModal(initialType, callerSeat) {
     // Han / Yakuman selector
     let valuePickerHtml = '';
     if (isYakuman) {
+      if (activeHand.paoSeat === form.activeWinnerSeat) {
+        activeHand.paoSeat = null;
+      }
       const yBtns = [1, 2, 3, 4, 5, 6]
         .map(
           (m) => `
@@ -653,10 +669,52 @@ function openWinModal(initialType, callerSeat) {
           </button>`
         )
         .join('');
+
+      const otherSeats = [0, 1, 2, 3].filter((s) => s !== form.activeWinnerSeat);
+      const paoChips = [
+        `<button type="button" class="pao-chip ${activeHand.paoSeat === null ? 'active' : ''}" data-pao-seat="none">
+          <strong>None</strong>
+          <small>Normal</small>
+        </button>`,
+        ...otherSeats.map((s) => {
+          const w = WINDS[getSeatWindIndex(s, dealerSeat)];
+          const isSel = activeHand.paoSeat === s;
+          return `
+            <button type="button" class="pao-chip ${isSel ? 'active' : ''}" data-pao-seat="${s}">
+              <strong>${w.kanji}</strong>
+              <small>${escapeHtml(state.players[s].name)}</small>
+            </button>
+          `;
+        }),
+      ].join('');
+
+      const paoScopeHtml =
+        activeHand.paoSeat !== null && activeHand.yakumanMultiplier >= 2
+          ? `
+            <div class="segmented" style="margin-top:6px;">
+              <button type="button" class="seg-btn ${activeHand.paoAllYakuman ? 'active' : ''}" data-pao-scope="all">Pao: All ${activeHand.yakumanMultiplier}×</button>
+              <button type="button" class="seg-btn ${!activeHand.paoAllYakuman ? 'active' : ''}" data-pao-scope="single">Pao: 1× Only</button>
+            </div>
+          `
+          : '';
+
+      const paoHint =
+        form.winType === 'tsumo'
+          ? '100% + Honba on Pao'
+          : '50/50 split • Honba on discarder';
+
       valuePickerHtml = `
         <div>
           <div class="field-label"><span>Yakuman Multiplier</span></div>
           <div class="han-grid">${yBtns}</div>
+        </div>
+        <div>
+          <div class="field-label">
+            <span>Pao (責任払い)</span>
+            <span>${paoHint}</span>
+          </div>
+          <div class="pao-grid">${paoChips}</div>
+          ${paoScopeHtml}
         </div>
       `;
     } else {
@@ -709,6 +767,8 @@ function openWinModal(initialType, callerSeat) {
         han: activeHand.han,
         fu: activeHand.fu,
         yakumanMultiplier: activeHand.yakumanMultiplier,
+        paoSeat: activeHand.paoSeat,
+        paoAllYakuman: activeHand.paoAllYakuman,
         honba: state.honba,
         kyoutaku: state.kyoutaku,
         rules: state.rules,
@@ -719,15 +779,21 @@ function openWinModal(initialType, callerSeat) {
           const d = transfer.deltas[s];
           const cls = d > 0 ? 'pos' : d < 0 ? 'neg' : 'zero';
           const w = WINDS[getSeatWindIndex(s, dealerSeat)].kanji;
-          return `<div class="preview-delta-row"><span>${w} ${escapeHtml(state.players[s].name)}</span><span class="${cls}">${formatSigned(d)}</span></div>`;
+          const paoTag = transfer.paoSeat === s ? ' [PAO]' : '';
+          return `<div class="preview-delta-row"><span>${w} ${escapeHtml(state.players[s].name)}${paoTag}</span><span class="${cls}">${formatSigned(d)}</span></div>`;
         })
         .join('');
+
+      const tsumoDisplay =
+        transfer.paoSeat !== null
+          ? `Pao: ${state.players[transfer.paoSeat].name}`
+          : transfer.hand.display;
 
       previewHtml = `
         <div class="preview-card">
           <div class="preview-headline">
             <span class="preview-tier">${transfer.hand.tier}${transfer.hand.isKiriage ? ' (Kiriage)' : ''}</span>
-            <span class="preview-points">${transfer.hand.display}</span>
+            <span class="preview-points">${escapeHtml(tsumoDisplay)}</span>
           </div>
           <div class="preview-deltas">${deltaRows}</div>
           <div class="preview-note">
@@ -751,24 +817,34 @@ function openWinModal(initialType, callerSeat) {
         .map((b) => `${WINDS[getSeatWindIndex(b.seat, dealerSeat)].kanji} ${b.hand.tier}`)
         .join(' + ');
 
+      const paoSeatsInRon = new Set(
+        transfer.breakdown.filter((b) => b.paoSeat !== null).map((b) => b.paoSeat)
+      );
+
       const deltaRows = [0, 1, 2, 3]
         .map((s) => {
           const d = transfer.deltas[s];
           const cls = d > 0 ? 'pos' : d < 0 ? 'neg' : 'zero';
           const w = WINDS[getSeatWindIndex(s, dealerSeat)].kanji;
-          return `<div class="preview-delta-row"><span>${w} ${escapeHtml(state.players[s].name)}</span><span class="${cls}">${formatSigned(d)}</span></div>`;
+          const paoTag = paoSeatsInRon.has(s) ? ' [PAO]' : '';
+          return `<div class="preview-delta-row"><span>${w} ${escapeHtml(state.players[s].name)}${paoTag}</span><span class="${cls}">${formatSigned(d)}</span></div>`;
         })
         .join('');
+
+      const paoSummaryNote =
+        transfer.totalPaoSplitPay > 0
+          ? `50/50 Pao Split • Honba +${transfer.honbaBonus.toLocaleString()} • Pot +${transfer.riichiBonus.toLocaleString()}`
+          : `Honba +${transfer.honbaBonus.toLocaleString()} • Pot +${transfer.riichiBonus.toLocaleString()}`;
 
       previewHtml = `
         <div class="preview-card ron-preview">
           <div class="preview-headline">
             <span class="preview-tier">${headlineLeft}</span>
-            <span class="preview-points">-${transfer.totalLoserPay.toLocaleString()}</span>
+            <span class="preview-points">-${(transfer.totalLoserPay + transfer.totalPaoSplitPay).toLocaleString()}</span>
           </div>
           <div class="preview-deltas">${deltaRows}</div>
           <div class="preview-note">
-            <span>Honba +${transfer.honbaBonus.toLocaleString()} • Pot +${transfer.riichiBonus.toLocaleString()}</span>
+            <span>${paoSummaryNote}</span>
             <span>${transfer.dealerRenchan ? 'Dealer Renchan (+1 Honba)' : 'Rotate Dealer'}</span>
           </div>
         </div>
@@ -803,7 +879,13 @@ function openWinModal(initialType, callerSeat) {
         form.winType = nextMode;
         if (nextMode === 'tsumo') {
           const singleSeat = form.activeWinnerSeat;
-          const keepHand = form.winners[singleSeat] || { han: 2, fu: 30, yakumanMultiplier: 0 };
+          const keepHand = form.winners[singleSeat] || {
+            han: 2,
+            fu: 30,
+            yakumanMultiplier: 0,
+            paoSeat: null,
+            paoAllYakuman: true,
+          };
           form.winners = { [singleSeat]: keepHand };
           form.loserSeat = null;
         } else {
@@ -828,7 +910,13 @@ function openWinModal(initialType, callerSeat) {
           if (!state.rules.multiRon) {
             form.winners = {};
           }
-          form.winners[s] = { han: 2, fu: 30, yakumanMultiplier: 0 };
+          form.winners[s] = {
+            han: 2,
+            fu: 30,
+            yakumanMultiplier: 0,
+            paoSeat: null,
+            paoAllYakuman: true,
+          };
           form.activeWinnerSeat = s;
         }
         renderWinModal();
@@ -849,7 +937,14 @@ function openWinModal(initialType, callerSeat) {
       btn.addEventListener('click', () => {
         device.playTap();
         const s = Number(btn.dataset.pickTsumoWinner);
-        const currentHand = form.winners[form.activeWinnerSeat] || { han: 2, fu: 30, yakumanMultiplier: 0 };
+        const currentHand = form.winners[form.activeWinnerSeat] || {
+          han: 2,
+          fu: 30,
+          yakumanMultiplier: 0,
+          paoSeat: null,
+          paoAllYakuman: true,
+        };
+        if (currentHand.paoSeat === s) currentHand.paoSeat = null;
         form.winners = { [s]: currentHand };
         form.activeWinnerSeat = s;
         renderWinModal();
@@ -869,6 +964,7 @@ function openWinModal(initialType, callerSeat) {
         device.playTap();
         const kind = btn.dataset.handKind;
         activeHand.yakumanMultiplier = kind === 'yakuman' ? 1 : 0;
+        if (kind !== 'yakuman') activeHand.paoSeat = null;
         renderWinModal();
       });
     });
@@ -877,6 +973,23 @@ function openWinModal(initialType, callerSeat) {
       btn.addEventListener('click', () => {
         device.playTap();
         activeHand.yakumanMultiplier = Number(btn.dataset.yakuman);
+        renderWinModal();
+      });
+    });
+
+    dom.modalBody.querySelectorAll('[data-pao-seat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        device.playTap();
+        const val = btn.dataset.paoSeat;
+        activeHand.paoSeat = val === 'none' ? null : Number(val);
+        renderWinModal();
+      });
+    });
+
+    dom.modalBody.querySelectorAll('[data-pao-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        device.playTap();
+        activeHand.paoAllYakuman = btn.dataset.paoScope === 'all';
         renderWinModal();
       });
     });
@@ -908,6 +1021,8 @@ function openWinModal(initialType, callerSeat) {
           han: activeHand.han,
           fu: activeHand.fu,
           yakumanMultiplier: activeHand.yakumanMultiplier,
+          paoSeat: activeHand.paoSeat,
+          paoAllYakuman: activeHand.paoAllYakuman,
         });
         const isBig = activeHand.yakumanMultiplier > 0 || activeHand.han >= 5;
         device.playWin(isBig);
@@ -927,6 +1042,8 @@ function openWinModal(initialType, callerSeat) {
         showToast(
           res.transfer.winnerCount > 1
             ? `${res.transfer.winnerCount}× Ron applied!`
+            : res.transfer.totalPaoSplitPay > 0
+            ? `Ron + Pao 50/50 split applied!`
             : `Ron applied (-${res.transfer.totalLoserPay.toLocaleString()})`
         );
       }
@@ -1201,9 +1318,12 @@ function openMenuModal(initialTab = 'newgame', focusSeat = null) {
           </select>
         </div>
       `;
+      const hasUnsavedHands =
+        state.history.length > 0 && !archive.some((r) => r.id === state.gameId);
       footerHtml = `
         <button type="button" class="btn" id="menu-close">Cancel</button>
-        <button type="button" class="btn btn-gold" id="ng-start">Start Fresh Game</button>
+        ${hasUnsavedHands ? '<button type="button" class="btn btn-primary" id="ng-save-start">Archive & New</button>' : ''}
+        <button type="button" class="btn btn-gold" id="ng-start">Start Fresh</button>
       `;
     } else if (tab === 'rules') {
       const r = state.rules;
@@ -1382,7 +1502,7 @@ function openMenuModal(initialTab = 'newgame', focusSeat = null) {
       dom.modalBody.querySelector('#ng-uma').addEventListener('change', (e) => {
         ng.umaKey = e.target.value;
       });
-      dom.modalFooter.querySelector('#ng-start').addEventListener('click', () => {
+      const startFreshGame = () => {
         device.playWin(false);
         diffRefSeat = null;
         const fresh = createInitialState({
@@ -1399,7 +1519,22 @@ function openMenuModal(initialTab = 'newgame', focusSeat = null) {
         closeModal();
         commitState(fresh);
         showToast('New game started! Roll dice to break wall.');
-      });
+      };
+      dom.modalFooter.querySelector('#ng-start').addEventListener('click', startFreshGame);
+      const saveAndStartBtn = dom.modalFooter.querySelector('#ng-save-start');
+      if (saveAndStartBtn) {
+        saveAndStartBtn.addEventListener('click', () => {
+          const record = buildGameArchiveRecord(state, {
+            umaKey: ng.umaKey,
+            tieBreak: state.rules.tieBreak || 'seat',
+            awardKyoutakuToFirst: state.kyoutaku > 0,
+          });
+          archive = upsertArchiveRecord(archive, record);
+          saveArchive(archive);
+          startFreshGame();
+          showToast('Previous game archived & new game started!');
+        });
+      }
     } else if (tab === 'rules') {
       dom.modalBody.querySelectorAll('[data-rule-toggle]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1484,55 +1619,299 @@ function openMenuModal(initialTab = 'newgame', focusSeat = null) {
 }
 
 // ============================================================================
-// Modal 4: Hand History Log
+// Modal 4: Hand History, Past Games Archive & Lifetime Leaderboard
 // ============================================================================
 
-function openLogModal() {
+function openLogModal(initialTab = 'current') {
   device.playTap();
-  const entries = state.history;
+  let tab = ['current', 'archive', 'stats'].includes(initialTab) ? initialTab : 'current'; // 'current' | 'archive' | 'stats'
+  let statsFilter = 'all'; // 'all' | 'hanchan' | 'tonpuu'
+  const expandedGameIds = new Set();
 
-  const listHtml =
-    entries.length === 0
-      ? '<div class="empty-state">No hands recorded yet. Call Riichi, Ron, Tsumo, or Draw to build the game log.</div>'
-      : `<div class="log-list">
-          ${entries
-            .map((h) => {
-              const deltasHtml = (h.deltas || [])
-                .map((d, idx) =>
-                  d !== 0
-                    ? `<span class="log-delta-chip ${d > 0 ? 'pos' : 'neg'}">${escapeHtml(state.players[idx].name)} ${formatSigned(d)}</span>`
-                    : ''
-                )
-                .join('');
-              return `
-                <div class="log-item">
-                  <div class="log-item-head">
-                    <span class="log-round-badge">${escapeHtml(h.roundTag || '')}</span>
-                    <small style="color:var(--text-dim);">${new Date(h.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small>
+  function renderLogModal() {
+    const tabsHtml = `
+      <div class="segmented">
+        <button type="button" class="seg-btn ${tab === 'current' ? 'active' : ''}" data-log-tab="current">Current (${state.history.length})</button>
+        <button type="button" class="seg-btn ${tab === 'archive' ? 'active' : ''}" data-log-tab="archive">Archive (${archive.length})</button>
+        <button type="button" class="seg-btn ${tab === 'stats' ? 'active' : ''}" data-log-tab="stats">Leaderboard</button>
+      </div>
+    `;
+
+    let contentHtml = '';
+    let subtitle = '';
+
+    if (tab === 'current') {
+      const entries = state.history;
+      subtitle = `${entries.length} event${entries.length === 1 ? '' : 's'} in current game`;
+      contentHtml =
+        entries.length === 0
+          ? '<div class="empty-state">No hands recorded yet. Call Riichi, Ron, Tsumo, or Draw to build the game log.</div>'
+          : `<div class="log-list">
+              ${entries
+                .map((h) => {
+                  const deltasHtml = (h.deltas || [])
+                    .map((d, idx) =>
+                      d !== 0
+                        ? `<span class="log-delta-chip ${d > 0 ? 'pos' : 'neg'}">${escapeHtml(state.players[idx].name)} ${formatSigned(d)}</span>`
+                        : ''
+                    )
+                    .join('');
+                  return `
+                    <div class="log-item">
+                      <div class="log-item-head">
+                        <span class="log-round-badge">${escapeHtml(h.roundTag || '')}</span>
+                        <small style="color:var(--text-dim);">${new Date(h.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small>
+                      </div>
+                      <div class="log-summary">${escapeHtml(h.summary)}</div>
+                      ${h.detail ? `<div class="log-detail">${escapeHtml(h.detail)}</div>` : ''}
+                      ${deltasHtml ? `<div class="log-deltas">${deltasHtml}</div>` : ''}
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>`;
+    } else if (tab === 'archive') {
+      subtitle = `${archive.length} saved game${archive.length === 1 ? '' : 's'} stored locally on this device`;
+      if (archive.length === 0) {
+        contentHtml = `
+          <div class="empty-state">
+            No archived games yet.<br/>
+            Open <strong>END (精算)</strong> when finishing a game and tap <strong>Save to Archive</strong> to build your long-term history.
+          </div>
+        `;
+      } else {
+        const cardsHtml = archive
+          .map((g) => {
+            const dateStr = new Date(g.savedAt).toLocaleString([], {
+              year: 'numeric',
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+            const lenLabel =
+              g.gameLength === 'tonpuu' ? 'Tonpuu' : g.gameLength === 'endless' ? 'Free' : 'Hanchan';
+            const isExpanded = expandedGameIds.has(g.id);
+            const standingsHtml = g.standings
+              .map(
+                (s) => `
+                <div class="archive-seat-row">
+                  <span><span class="rank-pill rank-${s.rank}" style="width:18px;height:18px;font-size:10px;margin-right:4px;">${s.rank}</span>${escapeHtml(s.name)}</span>
+                  <span class="${s.finalPoints >= 0 ? 'pos' : 'neg'}" style="color:${s.finalPoints >= 0 ? '#34d399' : '#fb7185'};">${formatSignedFloat(s.finalPoints)}</span>
+                </div>`
+              )
+              .join('');
+
+            let expandedHandsHtml = '';
+            if (isExpanded) {
+              const hands = g.hands || [];
+              expandedHandsHtml =
+                hands.length === 0
+                  ? '<div style="font-size:11px;color:var(--text-dim);padding:4px 0;">No hand entries logged for this game.</div>'
+                  : `<div class="log-list" style="margin-top:4px;max-height:200px;overflow-y:auto;">
+                      ${hands
+                        .map(
+                          (h) => `
+                          <div class="log-item" style="padding:7px 9px;">
+                            <div class="log-item-head">
+                              <span class="log-round-badge">${escapeHtml(h.roundTag || '')}</span>
+                            </div>
+                            <div class="log-summary" style="font-size:12px;">${escapeHtml(h.summary)}</div>
+                            ${h.detail ? `<div class="log-detail">${escapeHtml(h.detail)}</div>` : ''}
+                          </div>`
+                        )
+                        .join('')}
+                    </div>`;
+            }
+
+            const hCount = g.handCount ?? (g.hands?.length || 0);
+            return `
+              <div class="archive-card">
+                <div class="archive-head">
+                  <div class="archive-meta">
+                    <span class="log-round-badge">${lenLabel} • ${escapeHtml(g.finalRoundTag || '')}</span>
+                    <span>${escapeHtml(dateStr)}</span>
                   </div>
-                  <div class="log-summary">${escapeHtml(h.summary)}</div>
-                  ${h.detail ? `<div class="log-detail">${escapeHtml(h.detail)}</div>` : ''}
-                  ${deltasHtml ? `<div class="log-deltas">${deltasHtml}</div>` : ''}
+                  <small style="color:var(--text-dim);">${hCount} hand${hCount === 1 ? '' : 's'} • ${escapeHtml(g.umaKey || '')}</small>
                 </div>
-              `;
-            })
-            .join('')}
-        </div>`;
+                <div class="archive-standings">${standingsHtml}</div>
+                <div class="archive-card-actions">
+                  <button type="button" class="btn btn-xs" data-toggle-hands="${escapeHtml(g.id)}">
+                    ${isExpanded ? 'Hide Hands' : `Show Hands (${(g.hands || []).length})`}
+                  </button>
+                  <button type="button" class="btn btn-xs" data-delete-game="${escapeHtml(g.id)}" style="color:#fca5a5;border-color:rgba(239,68,68,0.35);">
+                    Delete
+                  </button>
+                </div>
+                ${expandedHandsHtml}
+              </div>
+            `;
+          })
+          .join('');
+        contentHtml = `<div class="log-list">${cardsHtml}</div>`;
+      }
+    } else if (tab === 'stats') {
+      const stats = computePlayerStats(archive, { gameLengthFilter: statsFilter });
+      subtitle = `Lifetime stats across ${archive.length} archived game${archive.length === 1 ? '' : 's'}`;
 
-  openModal({
-    title: 'Hand History (対局履歴)',
-    subtitle: `${entries.length} event${entries.length === 1 ? '' : 's'} logged`,
-    bodyHtml: listHtml,
-    footerHtml: `
-      <button type="button" class="btn" id="log-settle">Uma / Oka Settlement</button>
+      const filterHtml = `
+        <div class="segmented">
+          <button type="button" class="seg-btn ${statsFilter === 'all' ? 'active' : ''}" data-stats-filter="all">All Games</button>
+          <button type="button" class="seg-btn ${statsFilter === 'hanchan' ? 'active' : ''}" data-stats-filter="hanchan">Hanchan</button>
+          <button type="button" class="seg-btn ${statsFilter === 'tonpuu' ? 'active' : ''}" data-stats-filter="tonpuu">Tonpuu</button>
+        </div>
+      `;
+
+      const tableHtml =
+        stats.length === 0
+          ? '<div class="empty-state">Save at least one finished game to see lifetime player rankings and placement stats.</div>'
+          : `
+            <table class="stats-table">
+              <thead>
+                <tr>
+                  <th>Player</th>
+                  <th>G</th>
+                  <th>Total</th>
+                  <th>Avg Rk</th>
+                  <th>1-2-3-4</th>
+                  <th>Best</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${stats
+                  .map(
+                    (p) => `
+                    <tr>
+                      <td>${escapeHtml(p.name)}</td>
+                      <td>${p.games}</td>
+                      <td style="color:${p.totalPoints >= 0 ? '#34d399' : '#fb7185'};">${formatSignedFloat(p.totalPoints)}</td>
+                      <td>${p.avgRank.toFixed(2)}</td>
+                      <td style="color:var(--text-muted);">${p.placements.join('-')}</td>
+                      <td>${p.bestScore.toLocaleString()}</td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          `;
+
+      const backupBarHtml = `
+        <div class="backup-bar">
+          <div>
+            <strong style="font-size:12px;display:block;">Local PWA Storage ${storagePersisted ? '(Persistent ✓)' : '(Device Local)'}</strong>
+            <small>Back up or transfer your logs anytime via JSON.</small>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="btn-export-archive" ${archive.length === 0 ? 'disabled' : ''}>Export JSON</button>
+            <button type="button" class="btn btn-xs" id="btn-import-archive">Import JSON</button>
+            <input type="file" id="input-import-archive" accept=".json,application/json" hidden />
+          </div>
+        </div>
+      `;
+
+      contentHtml = `${filterHtml}${tableHtml}${backupBarHtml}`;
+    }
+
+    setModalHeader('History & Stats (対局記録)', subtitle);
+    dom.modalBody.innerHTML = `${tabsHtml}${contentHtml}`;
+    dom.modalFooter.innerHTML = `
+      <button type="button" class="btn" id="log-settle">Settlement / Save</button>
       <button type="button" class="btn btn-primary" id="log-close">Done</button>
-    `,
-  });
+    `;
 
-  dom.modalFooter.querySelector('#log-close').addEventListener('click', closeModal);
-  dom.modalFooter.querySelector('#log-settle').addEventListener('click', () => {
-    openSettlementModal();
-  });
+    dom.modalBody.querySelectorAll('[data-log-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        device.playTap();
+        tab = btn.dataset.logTab;
+        renderLogModal();
+      });
+    });
+
+    dom.modalBody.querySelectorAll('[data-toggle-hands]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        device.playTap();
+        const id = btn.dataset.toggleHands;
+        if (expandedGameIds.has(id)) expandedGameIds.delete(id);
+        else expandedGameIds.add(id);
+        renderLogModal();
+      });
+    });
+
+    dom.modalBody.querySelectorAll('[data-delete-game]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.deleteGame;
+        if (btn.dataset.confirmDelete !== 'yes') {
+          btn.dataset.confirmDelete = 'yes';
+          btn.textContent = 'Confirm?';
+          return;
+        }
+        device.playTap();
+        archive = deleteArchiveRecord(archive, id);
+        saveArchive(archive);
+        renderLogModal();
+        showToast('Archived game deleted');
+      });
+    });
+
+    dom.modalBody.querySelectorAll('[data-stats-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        device.playTap();
+        statsFilter = btn.dataset.statsFilter;
+        renderLogModal();
+      });
+    });
+
+    const exportBtn = dom.modalBody.querySelector('#btn-export-archive');
+    if (exportBtn) {
+      exportBtn.addEventListener('click', () => {
+        device.playTap();
+        const bundle = buildExportBundle(archive);
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const dateTag = new Date().toISOString().slice(0, 10);
+        a.href = url;
+        a.download = `riichi-compass-archive-${dateTag}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast(`Exported ${archive.length} game(s) to JSON`);
+      });
+    }
+
+    const importBtn = dom.modalBody.querySelector('#btn-import-archive');
+    const importInput = dom.modalBody.querySelector('#input-import-archive');
+    if (importBtn && importInput) {
+      importBtn.addEventListener('click', () => {
+        device.playTap();
+        importInput.click();
+      });
+      importInput.addEventListener('change', async () => {
+        const file = importInput.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const { merged, added } = mergeArchiveImport(archive, parsed);
+          archive = merged;
+          saveArchive(archive);
+          renderLogModal();
+          showToast(`Imported backup (+${added} new, ${archive.length} total)`);
+        } catch {
+          showToast('Invalid JSON backup file');
+        }
+      });
+    }
+
+    dom.modalFooter.querySelector('#log-close').addEventListener('click', closeModal);
+    dom.modalFooter.querySelector('#log-settle').addEventListener('click', () => {
+      openSettlementModal();
+    });
+  }
+
+  openModal({ title: 'History & Stats' });
+  renderLogModal();
 }
 
 // ============================================================================
@@ -1640,8 +2019,11 @@ function openSettlementModal({ autoReason = null } = {}) {
       </div>
     `;
 
+    const alreadyArchived = archive.some((r) => r.id === state.gameId);
+
     dom.modalFooter.innerHTML = `
-      <button type="button" class="btn" id="settle-copy">Copy Summary</button>
+      <button type="button" class="btn" id="settle-copy">Copy</button>
+      <button type="button" class="btn btn-gold" id="settle-save">${alreadyArchived ? 'Update Archive ✓' : 'Save to Archive'}</button>
       <button type="button" class="btn" id="settle-new">New Game</button>
       <button type="button" class="btn btn-primary" id="settle-close">Close</button>
     `;
@@ -1679,6 +2061,19 @@ function openSettlementModal({ autoReason = null } = {}) {
       } catch {
         showToast('Clipboard unavailable');
       }
+    });
+
+    dom.modalFooter.querySelector('#settle-save').addEventListener('click', () => {
+      device.playWin(false);
+      const record = buildGameArchiveRecord(state, {
+        umaKey,
+        tieBreak,
+        awardKyoutakuToFirst: awardKyoutaku,
+      });
+      archive = upsertArchiveRecord(archive, record);
+      saveArchive(archive);
+      renderSettlement();
+      showToast(`Game saved to local archive (${archive.length} total)!`);
     });
 
     dom.modalFooter.querySelector('#settle-new').addEventListener('click', () => {
@@ -1749,7 +2144,7 @@ function bindEvents() {
 
   // 4 Corner utility controls
   dom.btnMenu.addEventListener('click', () => openMenuModal('newgame'));
-  dom.btnLog.addEventListener('click', openLogModal);
+  dom.btnLog.addEventListener('click', () => openLogModal('current'));
   dom.btnUndo.addEventListener('click', () => {
     if (state.undoStack.length === 0) return;
     device.playTap();
@@ -1827,6 +2222,9 @@ function registerServiceWorker() {
 bindEvents();
 renderCompass();
 registerServiceWorker();
+requestPersistentStorage().then((ok) => {
+  storagePersisted = ok;
+});
 if (device.wakeLockEnabled) {
   device.requestWakeLock();
 }

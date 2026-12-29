@@ -25,12 +25,12 @@ Runs as a **100% static, zero-backend installable PWA** on GitHub Pages with off
 - **One-Tap Riichi**: Deducts 1,000 pts, adds to pot, and illuminates an authentic red-dot Riichi tenbou stick on the player's inner edge (tap again to cancel/refund if called by mistake or ronned on declaration tile).
 - **Ron / Tsumo Han + Fu Calculator**:
   - Tap `RON` or `TSUMO` directly on any player's edge to pre-select them as winner.
-  - Supports **Modern Japanese / M-League defaults** (`25,000` start / `30,000` return, **Kiriage Mangan ON**, `300/honba`) plus toggles for Classic Tenhou (`Kiriage OFF`), Kazoe Yakuman (`ON/OFF`), **Multi-Ron (Double / Triple Ron)** with counter-clockwise priority for pot & honba, and **1×–6× Yakuman**.
+  - Supports **Modern Japanese / M-League defaults** (`25,000` start / `30,000` return, **Kiriage Mangan ON**, `300/honba`) plus toggles for Classic Tenhou (`Kiriage OFF`), Kazoe Yakuman (`ON/OFF`), **Multi-Ron (Double / Triple Ron)** with counter-clockwise priority for pot & honba, **1×–6× Yakuman**, and **Pao (責任払い)** (100% + Honba on Yakuman Tsumo, 50/50 split with discarder on Yakuman Ron, plus 1× vs. All-Yakuman scope on multi-Yakuman hands).
   - Automatically disables illegal fu combinations (`20 fu` only on Tsumo ≥ 2 han; `25 fu` only on Ron ≥ 2 han / Tsumo ≥ 3 han).
 - **Exhaustive & Abortive Draws (`流局`)**: One-tap Tenpai selection (auto-prechecks players in Riichi), automatic Noten Bappu payouts, dealer Renchan/rotation, and +1 Honba.
 - **AMOS-Style Score Diff (`± DIFF`)**: Tap any player's score (or `± DIFF`) to inspect point differentials relative to that seat.
 - **Undo, Hand History, Manual Edit & Chombo**: Up to 60 levels of undo, full round-by-round log, direct table editing, and standard Chombo penalties.
-- **Uma / Oka Final Settlement (`精算`)**: End-of-game standings with configurable Uma (`10-30`, `10-20`, `5-15`, `0-0`), Oka, leftover riichi stick toggle, tie-break rule (`Seat Order` vs `Split Uma`), zero-sum verification, and clipboard copy.
+- **Uma / Oka Final Settlement (`精算`) & Long-Term Local Archive:** End-of-game standings with configurable Uma (`10-30`, `10-20`, `5-15`, `0-0`), Oka, leftover riichi stick toggle, tie-break rule (`Seat Order` vs `Split Uma`), zero-sum verification, one-tap **Save to Archive**, expandable past-game logs, lifetime **Leaderboard** (games, cumulative +/-, average rank, 1-2-3-4 distribution, best score), and **JSON Export / Import** backup (zero database/server required).
 
 ---
 

@@ -27,6 +27,14 @@ import {
   toggleRiichi,
   undoLastAction,
 } from '../js/state.js';
+import {
+  buildExportBundle,
+  buildGameArchiveRecord,
+  computePlayerStats,
+  deleteArchiveRecord,
+  mergeArchiveImport,
+  upsertArchiveRecord,
+} from '../js/archive.js';
 
 test('Classic Riichi score table spot-checks (Ron & Tsumo, Dealer & Non-Dealer)', () => {
   // 1 han 30 fu
@@ -304,4 +312,155 @@ test('Uma / Oka Settlement zero-sum check, leftover kyoutaku, and tie-breaking',
   assert.equal(evaluateGameStatus(st).shouldPromptSettlement, false);
   st.roundIndex = 4;
   assert.equal(evaluateGameStatus(st).reason, 'completed');
+});
+
+test('Pao (Sekininbarai) on Yakuman Tsumo: full payment + full Honba, and Double Yakuman 1x vs All', () => {
+  // Non-dealer Seat 1 wins 1x Yakuman Tsumo, Seat 3 is Pao, 2 Honba, 1 Riichi stick
+  const t1 = calculateTsumoTransfer({
+    winnerSeat: 1,
+    dealerSeat: 0,
+    yakumanMultiplier: 1,
+    paoSeat: 3,
+    honba: 2,
+    kyoutaku: 1,
+  });
+  // Seat 3 pays 32,000 + 600 = -32,600; Seat 0 & 2 pay 0; Winner receives 32,600 + 1,000 = +33,600
+  assert.deepEqual(t1.deltas, [0, 33600, 0, -32600]);
+  assert.equal(t1.deltas.reduce((a, b) => a + b, 0), 1000);
+
+  // Dealer Seat 0 wins 1x Yakuman Tsumo, Seat 2 is Pao, 1 Honba
+  const t2 = calculateTsumoTransfer({
+    winnerSeat: 0,
+    dealerSeat: 0,
+    yakumanMultiplier: 1,
+    paoSeat: 2,
+    honba: 1,
+    kyoutaku: 0,
+  });
+  assert.deepEqual(t2.deltas, [48300, 0, -48300, 0]);
+
+  // Double Yakuman Tsumo (non-dealer Seat 1) with Pao on 1x only (e.g. Daisangen + Tsuuiisou)
+  // Pao Seat 3 pays 32,000 + 300 (honba) + normal non-dealer share of 2nd yakuman (8,000) = -40,300
+  // Dealer Seat 0 pays normal dealer share of 2nd yakuman (-16,000)
+  // Seat 2 pays normal non-dealer share of 2nd yakuman (-8,000)
+  // Winner Seat 1 gets 64,000 + 300 = +64,300
+  const t3 = calculateTsumoTransfer({
+    winnerSeat: 1,
+    dealerSeat: 0,
+    yakumanMultiplier: 2,
+    paoSeat: 3,
+    paoAllYakuman: false,
+    honba: 1,
+  });
+  assert.deepEqual(t3.deltas, [-16000, 64300, -8000, -40300]);
+  assert.equal(t3.deltas.reduce((a, b) => a + b, 0), 0);
+
+  // Double Yakuman Tsumo with All 2x Pao (e.g. Daisuushi as 2x)
+  const t4 = calculateTsumoTransfer({
+    winnerSeat: 1,
+    dealerSeat: 0,
+    yakumanMultiplier: 2,
+    paoSeat: 3,
+    paoAllYakuman: true,
+    honba: 1,
+  });
+  assert.deepEqual(t4.deltas, [0, 64300, 0, -64300]);
+});
+
+test('Pao (Sekininbarai) on Yakuman Ron: 50/50 split with discarder paying Honba, plus Pao == discarder', () => {
+  // Non-dealer Seat 2 wins 1x Yakuman Ron off Discarder Seat 1, with Pao Seat 3, 2 Honba, 1 Kyoutaku
+  // Discarder pays 16,000 + 600 = -16,600; Pao Seat 3 pays -16,000; Winner gets 32,600 + 1,000 = +33,600
+  const r1 = calculateRonTransfer({
+    loserSeat: 1,
+    dealerSeat: 0,
+    winners: [{ seat: 2, yakumanMultiplier: 1, paoSeat: 3 }],
+    honba: 2,
+    kyoutaku: 1,
+  });
+  assert.deepEqual(r1.deltas, [0, -16600, 33600, -16000]);
+  assert.equal(r1.totalPaoSplitPay, 16000);
+  assert.equal(r1.deltas.reduce((a, b) => a + b, 0), 1000);
+
+  // Dealer Seat 0 wins 1x Yakuman Ron off Seat 1, with Pao Seat 3 -> 24,000 / 24,000 split
+  const r2 = calculateRonTransfer({
+    loserSeat: 1,
+    dealerSeat: 0,
+    winners: [{ seat: 0, yakumanMultiplier: 1, paoSeat: 3 }],
+    honba: 1,
+  });
+  assert.deepEqual(r2.deltas, [48300, -24300, 0, -24000]);
+
+  // Pao player deals in themselves (paoSeat === loserSeat): pays 100% + Honba
+  const r3 = calculateRonTransfer({
+    loserSeat: 3,
+    dealerSeat: 0,
+    winners: [{ seat: 2, yakumanMultiplier: 1, paoSeat: 3 }],
+    honba: 1,
+  });
+  assert.deepEqual(r3.deltas, [0, 0, 32300, -32300]);
+  assert.equal(r3.totalPaoSplitPay, 0);
+
+  // Double Yakuman Ron with 1x Pao only (non-dealer):
+  // Pao 1x (32,000) splits 16,000 / 16,000; non-Pao 1x (32,000) + Honba (300) paid by discarder -> discarder -48,300, pao -16,000
+  const r4 = calculateRonTransfer({
+    loserSeat: 1,
+    dealerSeat: 0,
+    winners: [{ seat: 2, yakumanMultiplier: 2, paoSeat: 3, paoAllYakuman: false }],
+    honba: 1,
+  });
+  assert.deepEqual(r4.deltas, [0, -48300, 64300, -16000]);
+  assert.equal(r4.deltas.reduce((a, b) => a + b, 0), 0);
+});
+
+test('Long-term game archive: upsert dedup, lifetime leaderboard stats, filter, export & import merge', () => {
+  // Game 1 (Hanchan): Maxime wins with 40,000
+  let g1 = createInitialState({ names: ['Maxime', 'Sae', 'Ken', 'Yuki'] });
+  g1 = applyTsumo(g1, { winnerSeat: 0, han: 6, fu: 30 }).state; // Dealer Haneman 6000 all -> 43k, 19k, 19k, 19k
+  const rec1 = buildGameArchiveRecord(g1, { umaKey: '10-30' });
+
+  // Game 2 (Tonpuu): Sae wins via Yakuman Ron with Pao
+  let g2 = createInitialState({
+    names: ['maxime', 'Sae', 'Ken', 'Yuki'], // lowercase 'maxime' tests case-insensitive merge!
+    rules: { gameLength: 'tonpuu' },
+  });
+  g2 = applyRon(g2, {
+    loserSeat: 2,
+    winners: [{ seat: 1, yakumanMultiplier: 1, paoSeat: 3 }],
+  }).state;
+  const rec2 = buildGameArchiveRecord(g2, { umaKey: '10-30' });
+
+  // Upsert deduplicates by gameId
+  let arc = upsertArchiveRecord([], rec1);
+  arc = upsertArchiveRecord(arc, rec1); // duplicate save
+  assert.equal(arc.length, 1);
+  arc = upsertArchiveRecord(arc, rec2);
+  assert.equal(arc.length, 2);
+
+  // Leaderboard aggregates across both games (4 unique players despite 'Maxime'/'maxime')
+  const statsAll = computePlayerStats(arc);
+  assert.equal(statsAll.length, 4);
+  const maxime = statsAll.find((p) => p.key === 'maxime');
+  const sae = statsAll.find((p) => p.key === 'sae');
+  assert.equal(maxime.games, 2);
+  assert.equal(sae.games, 2);
+  assert.equal(sae.placements[0], 1); // 1st in game 2
+  assert.equal(maxime.placements[0], 1); // 1st in game 1
+  // Sum of totalPoints across all 4 players is 0.0
+  const sumPts = Math.round(statsAll.reduce((a, p) => a + p.totalPoints, 0) * 10) / 10;
+  assert.equal(sumPts, 0);
+
+  // Filter by tonpuu only returns 1 game per player
+  const statsTonpuu = computePlayerStats(arc, { gameLengthFilter: 'tonpuu' });
+  assert.equal(statsTonpuu[0].games, 1);
+  assert.equal(statsTonpuu[0].name, 'Sae');
+
+  // Export bundle + delete + re-import merges cleanly without duplicating existing games
+  const exported = buildExportBundle(arc);
+  assert.equal(exported.gameCount, 2);
+  const afterDel = deleteArchiveRecord(arc, rec1.id);
+  assert.equal(afterDel.length, 1);
+
+  const { merged, added } = mergeArchiveImport(afterDel, exported);
+  assert.equal(added, 1);
+  assert.equal(merged.length, 2);
 });

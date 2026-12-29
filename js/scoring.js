@@ -207,7 +207,13 @@ export function calculateHandScore({
 }
 
 /**
- * Compute full score deltas for a Tsumo win including honba and kyoutaku (riichi sticks).
+ * Compute full score deltas for a Tsumo win including honba, kyoutaku (riichi sticks),
+ * and optional Pao (責任払い / Sekininbarai) on Yakuman hands.
+ *
+ * Pao Tsumo rule (standard Japanese / M-League / Tenhou):
+ * - The Pao player pays 100% of the Pao Yakuman value AND 100% of the Honba bonus alone.
+ * - If a multi-Yakuman hand has additional non-Pao Yakuman (paoAllYakuman=false),
+ *   those remaining Yakuman split normally across all 3 opponents.
  */
 export function calculateTsumoTransfer({
   winnerSeat,
@@ -215,6 +221,8 @@ export function calculateTsumoTransfer({
   han,
   fu,
   yakumanMultiplier = 0,
+  paoSeat = null,
+  paoAllYakuman = true,
   honba = 0,
   kyoutaku = 0,
   rules = DEFAULT_RULES,
@@ -229,20 +237,55 @@ export function calculateTsumoTransfer({
     rules,
   });
 
-  const honbaPerPlayer = Math.round((honba * rules.honbaValue) / 3);
+  const hasPao =
+    yakumanMultiplier > 0 &&
+    paoSeat !== null &&
+    paoSeat !== undefined &&
+    paoSeat >= 0 &&
+    paoSeat <= 3 &&
+    paoSeat !== winnerSeat;
+
+  const honbaTotal = honba * rules.honbaValue;
+  const honbaPerPlayer = Math.round(honbaTotal / 3);
   const deltas = [0, 0, 0, 0];
   let totalReceived = 0;
 
-  for (let seat = 0; seat < 4; seat++) {
-    if (seat === winnerSeat) continue;
-    let payment = 0;
-    if (isDealer) {
-      payment = hand.tsumoAllPay + honbaPerPlayer;
-    } else {
-      payment = (seat === dealerSeat ? hand.tsumoDealerPay : hand.tsumoNonDealerPay) + honbaPerPlayer;
+  if (hasPao) {
+    const paoMult = paoAllYakuman ? yakumanMultiplier : 1;
+    const nonPaoMult = Math.max(0, yakumanMultiplier - paoMult);
+    const paoFullPay = 8000 * paoMult * (isDealer ? 6 : 4);
+
+    // Pao player bears full Pao Yakuman + entire Honba bonus
+    const paoDirect = paoFullPay + honbaTotal;
+    deltas[paoSeat] -= paoDirect;
+    totalReceived += paoDirect;
+
+    // Any extra non-Pao Yakuman splits normally across all 3 opponents
+    if (nonPaoMult > 0) {
+      const extraBasic = 8000 * nonPaoMult;
+      for (let seat = 0; seat < 4; seat++) {
+        if (seat === winnerSeat) continue;
+        const extraPay = isDealer
+          ? ceil100(extraBasic * 2)
+          : seat === dealerSeat
+          ? ceil100(extraBasic * 2)
+          : ceil100(extraBasic);
+        deltas[seat] -= extraPay;
+        totalReceived += extraPay;
+      }
     }
-    deltas[seat] = -payment;
-    totalReceived += payment;
+  } else {
+    for (let seat = 0; seat < 4; seat++) {
+      if (seat === winnerSeat) continue;
+      let payment = 0;
+      if (isDealer) {
+        payment = hand.tsumoAllPay + honbaPerPlayer;
+      } else {
+        payment = (seat === dealerSeat ? hand.tsumoDealerPay : hand.tsumoNonDealerPay) + honbaPerPlayer;
+      }
+      deltas[seat] = -payment;
+      totalReceived += payment;
+    }
   }
 
   const riichiBonus = kyoutaku * 1000;
@@ -251,10 +294,12 @@ export function calculateTsumoTransfer({
   return {
     deltas,
     hand,
-    honbaTotal: honbaPerPlayer * 3,
-    honbaPerPlayer,
+    honbaTotal: hasPao ? honbaTotal : honbaPerPlayer * 3,
+    honbaPerPlayer: hasPao ? 0 : honbaPerPlayer,
     riichiBonus,
     dealerRenchan: isDealer,
+    paoSeat: hasPao ? paoSeat : null,
+    paoAllYakuman: hasPao ? paoAllYakuman : false,
   };
 }
 
@@ -264,10 +309,15 @@ export function calculateTsumoTransfer({
  * from the discarder (atamahane priority) receives all kyoutaku (riichi sticks)
  * and the honba bonus.
  *
+ * Pao Ron rule (責任払い / 折半払い):
+ * - If paoSeat === loserSeat, discarder pays the full Yakuman + honba as usual.
+ * - If paoSeat !== loserSeat, the Pao Yakuman is split 50/50 between discarder and paoSeat;
+ *   the discarder still pays 100% of Honba and any non-Pao extra Yakuman.
+ *
  * @param {object} params
  * @param {number} params.loserSeat - Discarder seat (0..3)
  * @param {number} params.dealerSeat - Current dealer seat (0..3)
- * @param {Array<{seat:number, han:number, fu:number, yakumanMultiplier?:number}>} params.winners
+ * @param {Array<{seat:number, han:number, fu:number, yakumanMultiplier?:number, paoSeat?:number|null, paoAllYakuman?:boolean}>} params.winners
  * @param {number} [params.honba=0]
  * @param {number} [params.kyoutaku=0]
  * @param {object} [params.rules=DEFAULT_RULES]
@@ -301,14 +351,16 @@ export function calculateRonTransfer({
   const deltas = [0, 0, 0, 0];
   const breakdown = [];
   let totalLoserPay = 0;
+  let totalPaoSplitPay = 0;
 
   for (const w of effectiveWinners) {
     const isDealer = w.seat === dealerSeat;
     const isPriority = w.seat === priorityWinnerSeat;
+    const yakMult = w.yakumanMultiplier || 0;
     const hand = calculateHandScore({
       han: w.han,
       fu: w.fu,
-      yakumanMultiplier: w.yakumanMultiplier || 0,
+      yakumanMultiplier: yakMult,
       isDealer,
       winType: 'ron',
       rules,
@@ -316,9 +368,32 @@ export function calculateRonTransfer({
 
     const winnerHonba = isPriority ? honbaBonus : 0;
     const winnerRiichi = isPriority ? riichiBonus : 0;
-    const paidByLoser = hand.ronPay + winnerHonba;
 
-    deltas[w.seat] += paidByLoser + winnerRiichi;
+    const validPaoSeat =
+      yakMult > 0 &&
+      w.paoSeat !== null &&
+      w.paoSeat !== undefined &&
+      w.paoSeat >= 0 &&
+      w.paoSeat <= 3 &&
+      w.paoSeat !== w.seat
+        ? w.paoSeat
+        : null;
+
+    let paidByLoser = hand.ronPay + winnerHonba;
+    let paidByPao = 0;
+
+    if (validPaoSeat !== null && validPaoSeat !== loserSeat) {
+      const paoAll = w.paoAllYakuman !== false;
+      const paoMult = paoAll ? yakMult : 1;
+      const paoYakumanPay = 8000 * paoMult * (isDealer ? 6 : 4);
+      const halfPao = Math.round(paoYakumanPay / 2);
+      paidByPao = halfPao;
+      paidByLoser = hand.ronPay - halfPao + winnerHonba;
+      deltas[validPaoSeat] -= paidByPao;
+      totalPaoSplitPay += paidByPao;
+    }
+
+    deltas[w.seat] += paidByLoser + paidByPao + winnerRiichi;
     totalLoserPay += paidByLoser;
 
     breakdown.push({
@@ -328,12 +403,14 @@ export function calculateRonTransfer({
       hand,
       honbaBonus: winnerHonba,
       riichiBonus: winnerRiichi,
+      paoSeat: validPaoSeat,
       paidByLoser,
-      totalGain: paidByLoser + winnerRiichi,
+      paidByPao,
+      totalGain: paidByLoser + paidByPao + winnerRiichi,
     });
   }
 
-  deltas[loserSeat] = -totalLoserPay;
+  deltas[loserSeat] -= totalLoserPay;
   const dealerRenchan = effectiveWinners.some((w) => w.seat === dealerSeat);
 
   return {
@@ -341,6 +418,7 @@ export function calculateRonTransfer({
     breakdown,
     priorityWinnerSeat,
     totalLoserPay,
+    totalPaoSplitPay,
     honbaBonus,
     riichiBonus,
     dealerRenchan,
